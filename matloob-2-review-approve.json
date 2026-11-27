@@ -1,0 +1,511 @@
+{
+ "name": "Matloob 2 · Review & Approve Letters",
+ "nodes": [
+  {
+   "name": "Open Review",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "path": "matloob-review",
+    "responseMode": "responseNode",
+    "options": {}
+   }
+  },
+  {
+   "name": "Read Pipeline",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Review Page",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "jsCode": "const esc = s => String(s ?? '').replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst css = 'body{margin:0;font-family:system-ui,Segoe UI,Tahoma,sans-serif;background:#F4EFE4;color:#1B1B1B}.w{max-width:720px;margin:0 auto;padding:26px 16px 60px}.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}.lg{width:42px;height:42px;border-radius:12px;background:#0F3D3E;color:#E3A62F;display:grid;place-items:center;font-weight:800;font-size:20px}.top b{font-size:20px;color:#0F3D3E}.top span{display:block;font-size:13px;color:#777}.c{background:#fff;border-radius:18px;padding:20px;margin-bottom:14px;box-shadow:0 2px 0 #E6E0D3}.sc{display:inline-block;background:#0F3D3E;color:#fff;border-radius:999px;padding:4px 12px;font-weight:700;font-size:14px}h1{font-size:23px;margin:10px 0 4px}.m{color:#666;font-size:14px}ul{padding-left:18px}li{margin:4px 0}.miss{color:#9A5B00;font-size:14px}textarea{width:100%;box-sizing:border-box;min-height:300px;border:1.5px solid #D9D2C3;border-radius:12px;padding:14px;font:inherit;font-size:15px;line-height:1.55}.row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}button,.b{flex:1;min-width:150px;padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;text-align:center;text-decoration:none}.ok{background:#0F3D3E;color:#fff}.no{background:#F1E7E7;color:#8A1F1F}.ap{background:#E3A62F;color:#1B1B1B}.big{font-size:40px;text-align:center}';\nconst page = (title, inner) => '<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>' + esc(title) + '</title><style>' + css + '</style></head><body><div class=\"w\"><div class=\"top\"><div class=\"lg\">م</div><div><b>Matloob · مطلوب</b><span>your internship hunter</span></div></div>' + inner + '</div></body></html>';\n// Shows one draft so the student can read it, edit it, and approve or reject it.\nconst q = $('Open Review').first().json.query || {};\nconst row = $('Read Pipeline').all().map(i => i.json).find(r => r.row_id === String(q.id || ''));\nlet html;\nif (!row || String(row.token) !== String(q.t || '')) html = page('Link not valid', '<div class=\"c\"><div class=\"big\">🔒</div><p style=\"text-align:center\">This link is not valid. Please open it from your Matloob email.</p></div>');\nelse if (row.status === 'approved') html = page('Approved', '<div class=\"c\"><div class=\"big\">✅</div><h1 style=\"text-align:center\">You already approved this letter</h1><p class=\"m\" style=\"text-align:center\">' + esc(row.title) + ' · ' + esc(row.company) + '</p><textarea readonly>' + esc(row.letter) + '</textarea><div class=\"row\"><a class=\"b ap\" href=\"' + esc(row.url) + '\" target=\"_blank\">Open the job post and apply →</a></div></div>');\nelse if (row.status === 'rejected') html = page('Skipped', '<div class=\"c\"><div class=\"big\">👋</div><p style=\"text-align:center\">You skipped this one. Matloob will keep looking.</p></div>');\nelse html = page('Review your cover letter', '<div class=\"c\"><span class=\"sc\">' + esc(row.score) + ' / 100 match</span><h1>' + esc(row.title) + '</h1><div class=\"m\">' + esc(row.company) + ' · ' + esc(row.location) + ' · found on ' + esc(row.source) + '</div>'\n  + '<ul>' + String(row.reasons || '').split(' | ').filter(Boolean).map(r => '<li>' + esc(r) + '</li>').join('') + '</ul>'\n  + (row.missing ? '<div class=\"miss\">To check before applying: ' + esc(String(row.missing).split(' | ').join(' · ')) + '</div>' : '')\n  + '<p><a href=\"' + esc(row.url) + '\" target=\"_blank\">Read the full post ↗</a></p></div>'\n  + '<form class=\"c\" method=\"post\" action=\"matloob-decide\"><b>Your cover letter</b> <span class=\"m\">(edit anything before you approve)</span><br><br>'\n  + '<input type=\"hidden\" name=\"id\" value=\"' + esc(row.row_id) + '\"><input type=\"hidden\" name=\"t\" value=\"' + esc(row.token) + '\">'\n  + '<textarea name=\"letter\">' + esc(row.letter) + '</textarea>'\n  + '<div class=\"row\"><button class=\"ok\" name=\"decision\" value=\"approve\">✅ Approve this letter</button><button class=\"no\" name=\"decision\" value=\"reject\">Skip this one</button></div></form>');\nreturn [{ json: { html } }];"
+   }
+  },
+  {
+   "name": "Send Page",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "respondWith": "text",
+    "options": {
+     "responseHeaders": {
+      "entries": [
+       {
+        "name": "Content-Type",
+        "value": "text/html; charset=utf-8"
+       }
+      ]
+     }
+    },
+    "responseBody": "={{ $json.html }}"
+   }
+  },
+  {
+   "name": "Decision",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    300
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "matloob-decide",
+    "responseMode": "responseNode",
+    "options": {}
+   }
+  },
+  {
+   "name": "Pipeline Rows",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    220,
+    300
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Read Decision",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    300
+   ],
+   "parameters": {
+    "jsCode": "const esc = s => String(s ?? '').replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst css = 'body{margin:0;font-family:system-ui,Segoe UI,Tahoma,sans-serif;background:#F4EFE4;color:#1B1B1B}.w{max-width:720px;margin:0 auto;padding:26px 16px 60px}.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}.lg{width:42px;height:42px;border-radius:12px;background:#0F3D3E;color:#E3A62F;display:grid;place-items:center;font-weight:800;font-size:20px}.top b{font-size:20px;color:#0F3D3E}.top span{display:block;font-size:13px;color:#777}.c{background:#fff;border-radius:18px;padding:20px;margin-bottom:14px;box-shadow:0 2px 0 #E6E0D3}.sc{display:inline-block;background:#0F3D3E;color:#fff;border-radius:999px;padding:4px 12px;font-weight:700;font-size:14px}h1{font-size:23px;margin:10px 0 4px}.m{color:#666;font-size:14px}ul{padding-left:18px}li{margin:4px 0}.miss{color:#9A5B00;font-size:14px}textarea{width:100%;box-sizing:border-box;min-height:300px;border:1.5px solid #D9D2C3;border-radius:12px;padding:14px;font:inherit;font-size:15px;line-height:1.55}.row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}button,.b{flex:1;min-width:150px;padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;text-align:center;text-decoration:none}.ok{background:#0F3D3E;color:#fff}.no{background:#F1E7E7;color:#8A1F1F}.ap{background:#E3A62F;color:#1B1B1B}.big{font-size:40px;text-align:center}';\nconst page = (title, inner) => '<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>' + esc(title) + '</title><style>' + css + '</style></head><body><div class=\"w\"><div class=\"top\"><div class=\"lg\">م</div><div><b>Matloob · مطلوب</b><span>your internship hunter</span></div></div>' + inner + '</div></body></html>';\n// Saves the student's decision. Only an approved letter is marked ready to send.\nconst b = $('Decision').first().json.body || {};\nconst row = $('Pipeline Rows').all().map(i => i.json).find(r => r.row_id === String(b.id || ''));\nconst now = $now.setZone('Africa/Cairo').toFormat('yyyy-MM-dd HH:mm');\nif (!row || String(row.token) !== String(b.t || '')) return [{ json: { ok: false, html: page('Link not valid', '<div class=\"c\"><div class=\"big\">🔒</div><p style=\"text-align:center\">This link is not valid. Please open it from your Matloob email.</p></div>') } }];\nif (['approved', 'rejected'].includes(row.status)) return [{ json: { ok: false, html: page('Already decided', '<div class=\"c\"><div class=\"big\">ℹ️</div><p style=\"text-align:center\">You already ' + row.status + ' this letter.</p></div>') } }];\nconst approve = String(b.decision) === 'approve';\nconst letter = String(b.letter || row.letter).trim().slice(0, 6000);\nconst html = approve\n  ? page('Approved', '<div class=\"c\"><div class=\"big\">✅</div><h1 style=\"text-align:center\">Approved! Your letter is ready.</h1><p class=\"m\" style=\"text-align:center\">' + esc(row.title) + ' · ' + esc(row.company) + '. We also emailed you a copy.</p><textarea readonly>' + esc(letter) + '</textarea><div class=\"row\"><a class=\"b ap\" href=\"' + esc(row.url) + '\" target=\"_blank\">Open the job post and apply →</a></div></div>')\n  : page('Skipped', '<div class=\"c\"><div class=\"big\">👋</div><p style=\"text-align:center\">Skipped. Matloob will keep looking for better matches.</p></div>');\nreturn [{ json: { ok: true, approve, html, update: { row_id: row.row_id, status: approve ? 'approved' : 'rejected', letter, decided_at: now }, email: row.student_email || '', row } }];"
+   }
+  },
+  {
+   "name": "Decided OK?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.3,
+   "position": [
+    660,
+    300
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 3
+     },
+     "conditions": [
+      {
+       "id": "d1",
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "name": "Decision Row",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    880,
+    240
+   ],
+   "parameters": {
+    "jsCode": "return [{ json: $('Read Decision').first().json.update }];"
+   }
+  },
+  {
+   "name": "Save Decision",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    1100,
+    240
+   ],
+   "parameters": {
+    "operation": "appendOrUpdate",
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_id"
+     ],
+     "schema": [],
+     "attemptToConvertTypes": false,
+     "convertFieldsToString": true
+    },
+    "options": {
+     "cellFormat": "RAW"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   }
+  },
+  {
+   "name": "Approved?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.3,
+   "position": [
+    1320,
+    240
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 3
+     },
+     "conditions": [
+      {
+       "id": "a1",
+       "leftValue": "={{ $('Read Decision').first().json.approve }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "looseTypeValidation": true,
+    "options": {}
+   }
+  },
+  {
+   "name": "Find Student",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    1540,
+    180
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 2,
+     "mode": "list",
+     "cachedResultName": "Students"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Approved Email",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    180
+   ],
+   "parameters": {
+    "jsCode": "// After approval: the final letter goes to the student, ready to paste into the application.\nconst r = $('Read Decision').first().json;\nconst st = $('Find Student').all().map(i => i.json).find(s => String(s.student_id) === String(r.row.student_id)) || {};\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{ json: { email: st.email, subject: '✅ Approved: your cover letter for ' + r.row.title + ' (' + r.row.company + ')',\n  html: '<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:620px;margin:auto\"><h2 style=\"color:#0F3D3E\">Your approved cover letter</h2><p><b>' + esc(r.row.title) + '</b> · ' + esc(r.row.company) + '</p>'\n    + '<div style=\"white-space:pre-wrap;background:#FFFDF8;border:1px solid #E6E0D3;border-radius:12px;padding:16px;line-height:1.55\">' + esc(r.update.letter) + '</div>'\n    + '<p><a href=\"' + esc(r.row.url) + '\" style=\"display:inline-block;background:#E3A62F;color:#1B1B1B;text-decoration:none;padding:10px 16px;border-radius:10px;font-weight:700\">Open the post and apply →</a></p><p style=\"color:#888;font-size:12px\">Matloob · مطلوب</p></div>' } }];"
+   }
+  },
+  {
+   "name": "Email Letter",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "position": [
+    1980,
+    180
+   ],
+   "parameters": {
+    "sendTo": "={{ $json.email }}",
+    "subject": "={{ $json.subject }}",
+    "emailType": "html",
+    "message": "={{ $json.html }}",
+    "options": {
+     "appendAttribution": false
+    }
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "name": "Gmail account"
+    }
+   }
+  },
+  {
+   "name": "Send Result",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    2200,
+    320
+   ],
+   "parameters": {
+    "respondWith": "text",
+    "options": {
+     "responseHeaders": {
+      "entries": [
+       {
+        "name": "Content-Type",
+        "value": "text/html; charset=utf-8"
+       }
+      ]
+     }
+    },
+    "responseBody": "={{ $('Read Decision').first().json.html }}"
+   }
+  }
+ ],
+ "connections": {
+  "Open Review": {
+   "main": [
+    [
+     {
+      "node": "Read Pipeline",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Pipeline": {
+   "main": [
+    [
+     {
+      "node": "Review Page",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Review Page": {
+   "main": [
+    [
+     {
+      "node": "Send Page",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Decision": {
+   "main": [
+    [
+     {
+      "node": "Pipeline Rows",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Pipeline Rows": {
+   "main": [
+    [
+     {
+      "node": "Read Decision",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Decision": {
+   "main": [
+    [
+     {
+      "node": "Decided OK?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Decided OK?": {
+   "main": [
+    [
+     {
+      "node": "Decision Row",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Send Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Decision Row": {
+   "main": [
+    [
+     {
+      "node": "Save Decision",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Save Decision": {
+   "main": [
+    [
+     {
+      "node": "Approved?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved?": {
+   "main": [
+    [
+     {
+      "node": "Find Student",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Send Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Find Student": {
+   "main": [
+    [
+     {
+      "node": "Approved Email",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Approved Email": {
+   "main": [
+    [
+     {
+      "node": "Email Letter",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Email Letter": {
+   "main": [
+    [
+     {
+      "node": "Send Result",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "Africa/Cairo"
+ },
+ "pinData": {}
+}

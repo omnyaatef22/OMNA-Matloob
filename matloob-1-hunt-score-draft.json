@@ -1,0 +1,928 @@
+{
+ "name": "Matloob 1 · Hunt, Score & Draft",
+ "nodes": [
+  {
+   "name": "Every 12 Hours",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "hours",
+       "hoursInterval": 12
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Test Run",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    200
+   ],
+   "parameters": {}
+  },
+  {
+   "name": "Read Settings",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    220,
+    100
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 1,
+     "mode": "list",
+     "cachedResultName": "Settings"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Read Sources",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    440,
+    100
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 3,
+     "mode": "list",
+     "cachedResultName": "Sources"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Active Sources",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    660,
+    100
+   ],
+   "parameters": {
+    "jsCode": "// Only the job sources marked active = yes in the Sources tab.\nreturn $('Read Sources').all().map(i => i.json)\n  .filter(s => String(s.url || '').startsWith('http') && String(s.active || 'yes').trim().toLowerCase() !== 'no')\n  .map(s => ({ json: { name: String(s.name || '').trim(), url: String(s.url).trim() } }));"
+   }
+  },
+  {
+   "name": "Fetch Source",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    880,
+    100
+   ],
+   "onError": "continueRegularOutput",
+   "retryOnFail": true,
+   "maxTries": 2,
+   "parameters": {
+    "url": "={{ $json.url }}",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "User-Agent",
+       "value": "Mozilla/5.0 (Matloob student project)"
+      },
+      {
+       "name": "Accept",
+       "value": "application/json, application/rss+xml, text/xml, */*"
+      }
+     ]
+    },
+    "options": {
+     "timeout": 30000,
+     "response": {
+      "response": {
+       "responseFormat": "text",
+       "outputPropertyName": "data"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "Clean Jobs",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    100
+   ],
+   "parameters": {
+    "jsCode": "const S = Object.fromEntries($('Read Settings').all().map(i => [String(i.json.key || '').trim(), String(i.json.value ?? '').trim()]));\n// Turns every source (JSON job APIs or RSS) into one clean list of internship / junior posts.\nconst terms = (S.search_terms || 'intern, internship, junior, graduate, trainee, entry level').split(',').map(t => t.trim()).filter(Boolean);\nconst rx = new RegExp('\\\\b(' + terms.map(t => t.replace(/[.*+?^(){}$|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '[ -]')).join('|') + ')\\\\b', 'i');\nconst days = Number(S.days_back) || 14, cutoff = Date.now() - days * 864e5;\nconst srcs = $('Active Sources').all().map(i => i.json);\nconst strip = s => String(s || '').replace(/<!\\[CDATA\\[|\\]\\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#\\d+;|&[a-z]+;/gi, ' ').replace(/\\s+/g, ' ').trim();\nconst hash = s => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36); };\nconst jobs = [], failed = [], ok = [];\nfor (const it of $('Fetch Source').all()) {\n  const p = Array.isArray(it.pairedItem) ? it.pairedItem[0] : it.pairedItem;\n  const src = srcs[p?.item ?? -1] || { name: 'source' };\n  if (it.json.error) { failed.push(src.name); continue; }\n  const raw = typeof it.json.data === 'string' ? it.json.data : JSON.stringify(it.json.data ?? it.json);\n  const list = [];\n  if (raw.trim().startsWith('<')) {\n    for (const m of raw.matchAll(/<item[\\s>]([\\s\\S]*?)<\\/item>/g)) {\n      const g = t => strip((m[1].match(new RegExp('<' + t + '[^>]*>([\\\\s\\\\S]*?)</' + t + '>')) || [])[1]);\n      let title = g('title'), company = '';\n      if (title.includes(': ')) [company, title] = [title.split(': ')[0], title.split(': ').slice(1).join(': ')];\n      list.push({ title, company, url: g('link'), location: g('region') || g('location'), description: g('description'), date: g('pubDate'), tags: g('category') });\n    }\n  } else {\n    let j; try { j = JSON.parse(raw); } catch (e) { failed.push(src.name); continue; }\n    const arr = Array.isArray(j) ? j : (j.jobs || j.data || j.results || []);\n    for (const x of arr) list.push({ title: x.title || x.position || x.jobTitle, company: x.company_name || x.company || x.companyName, url: x.url || x.apply_url || x.redirect_url,\n      location: x.candidate_required_location || x.location || x.jobGeo || (x.remote ? 'Remote' : ''), description: strip(x.description || x.jobDescription || x.jobExcerpt), date: x.publication_date || x.created_at || x.pubDate || x.date || x.epoch,\n      tags: [].concat(x.tags || [], x.job_types || [], x.job_type || [], x.jobLevel || [], x.jobType || []).join(', ') });\n  }\n  ok.push(src.name + ' (' + list.length + ')');\n  for (const x of list) {\n    if (!x.title || !x.url) continue;\n    const t = typeof x.date === 'number' ? (x.date < 1e12 ? x.date * 1000 : x.date) : Date.parse(x.date || '') || Date.now();\n    if (t < cutoff || !rx.test(x.title + ' ' + x.tags)) continue;\n    jobs.push({ job_id: src.name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 10) + '-' + hash(x.url), title: strip(x.title).slice(0, 140), company: strip(x.company).slice(0, 80) || '—',\n      location: strip(x.location).slice(0, 80) || 'not stated', url: x.url, source: src.name, posted: new Date(t).toISOString().slice(0, 10), description: strip(x.description).slice(0, 1500) });\n  }\n}\n// The same post often appears several times (different cities or links): keep one per title + company.\nconst uniq = [...new Map(jobs.map(j => [(j.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\\b(london|glasgow|or|and|remote)\\b/g, '').trim() + '|' + j.company.toLowerCase()), j])).values()].sort((a, b) => b.posted.localeCompare(a.posted));\nreturn [{ json: { jobs: uniq, sources_ok: ok, sources_failed: failed } }];"
+   }
+  },
+  {
+   "name": "Read Students",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    1320,
+    100
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 2,
+     "mode": "list",
+     "cachedResultName": "Students"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Read Pipeline",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    1540,
+    100
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true,
+   "alwaysOutputData": true
+  },
+  {
+   "name": "Plan Students",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1760,
+    100
+   ],
+   "parameters": {
+    "jsCode": "const S = Object.fromEntries($('Read Settings').all().map(i => [String(i.json.key || '').trim(), String(i.json.value ?? '').trim()]));\n// One item per student, with the new posts that student has not been scored on yet.\nconst max = Number(S.max_jobs_per_student) || 8;\nconst { jobs } = $('Clean Jobs').first().json;\nconst seen = new Set($('Read Pipeline').all().map(i => String(i.json.row_id || '')).filter(Boolean));\nconst out = [];\nfor (const s of $('Read Students').all().map(i => i.json)) {\n  if (!s.student_id || !s.email || !s.cv_file_id || String(s.active || 'yes').toLowerCase() === 'no') continue;\n  // Rank by the student's focus words first (title counts double), so AI scoring is spent on the likeliest matches.\n  const words = String(s.focus || '').toLowerCase().split(/[,;/]+|\\s+/).map(w => w.trim()).filter(w => w.length > 1 && !['and', 'or', 'the'].includes(w));\n  const fit = j => words.reduce((n, w) => n + (j.title.toLowerCase().includes(w) ? 2 : 0) + (j.description.toLowerCase().includes(w) ? 1 : 0), 0);\n  const fresh = jobs.filter(j => !seen.has(s.student_id + '|' + j.job_id)).map(j => ({ j, f: fit(j) })).sort((a, b) => b.f - a.f).slice(0, max).map(x => x.j);\n  if (fresh.length) out.push({ json: { student_id: String(s.student_id), name: s.name, email: s.email, cv_file_id: s.cv_file_id, focus: s.focus || '', jobs: fresh } });\n}\nreturn out;"
+   }
+  },
+  {
+   "name": "Download CV",
+   "type": "n8n-nodes-base.googleDrive",
+   "typeVersion": 3,
+   "position": [
+    1980,
+    100
+   ],
+   "parameters": {
+    "operation": "download",
+    "fileId": {
+     "__rl": true,
+     "value": "={{ $json.cv_file_id }}",
+     "mode": "id"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleDriveOAuth2Api": {
+     "name": "Google Drive account"
+    }
+   }
+  },
+  {
+   "name": "Extract CV",
+   "type": "n8n-nodes-base.extractFromFile",
+   "typeVersion": 1,
+   "position": [
+    2200,
+    100
+   ],
+   "parameters": {
+    "operation": "pdf",
+    "options": {}
+   }
+  },
+  {
+   "name": "Score Prompt",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2420,
+    100
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// Runs once per student: the CV text plus this student's new posts.\nconst st = $('Plan Students').item.json;\nconst cv = String($json.text || '').replace(/\\s+/g, ' ').trim();\nif (cv.length < 200) throw new Error('Could not read the CV of ' + st.name + ' (is it a scanned image?).');\nconst prompt = [\n  'You are a careful career advisor for university students. Score how well each internship post fits this student\\'s CV.',\n  'Score 0-100: 90+ = strong fit, they meet almost everything; 80-89 = good fit worth applying; 60-79 = partial fit; below 60 = poor fit.',\n  'Judge real requirements (skills, level, language, location/remote rules, degree). Be strict: do not invent skills the CV does not show.',\n  'For each post give 2-3 short \"reasons\" (why it fits, quoting the CV) and 0-3 short \"missing\" items (requirements the CV does not show).',\n  'Return ONLY JSON: [{\"job_id\": \"...\", \"score\": 0, \"reasons\": [\"...\"], \"missing\": [\"...\"]}] with one entry per post.',\n  '', 'Student focus: ' + (st.focus || 'not given'), 'CV:', cv.slice(0, 8000), '',\n  'Posts:', JSON.stringify(st.jobs.map(j => ({ job_id: j.job_id, title: j.title, company: j.company, location: j.location, description: j.description }))),\n].join('\\n');\nreturn { json: { ...st, cv: cv.slice(0, 8000), prompt } };"
+   }
+  },
+  {
+   "name": "AI Score",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    2640,
+    100
+   ],
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 5000,
+   "parameters": {
+    "method": "POST",
+    "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    "authentication": "predefinedCredentialType",
+    "nodeCredentialType": "googlePalmApi",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.2 } }) }}",
+    "options": {
+     "timeout": 180000
+    }
+   },
+   "credentials": {
+    "googlePalmApi": {
+     "name": "Google Gemini(PaLM) Api account"
+    }
+   }
+  },
+  {
+   "name": "Read Scores",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2860,
+    100
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "const S = Object.fromEntries($('Read Settings').all().map(i => [String(i.json.key || '').trim(), String(i.json.value ?? '').trim()]));\n// Runs once per student: reads the scores and keeps the posts at or above the threshold.\nconst st = $('Score Prompt').item.json;\nconst min = Number(S.threshold) || 80;\nlet arr = [];\ntry { arr = JSON.parse(($json.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')); } catch (e) { arr = []; }\nif (!Array.isArray(arr) || !arr.length) throw new Error('Gemini did not return scores for ' + st.name + '.');\nconst by = Object.fromEntries(arr.map(a => [a.job_id, a]));\nconst scored = st.jobs.map(j => { const a = by[j.job_id] || {}; const score = Math.max(0, Math.min(100, Math.round(Number(a.score) || 0)));\n  return { ...j, score, reasons: (a.reasons || []).map(String).slice(0, 3), missing: (a.missing || []).map(String).slice(0, 3) }; })\n  .sort((a, b) => b.score - a.score);\nreturn { json: { student_id: st.student_id, name: st.name, email: st.email, cv: st.cv, scored, highs: scored.filter(j => j.score >= min), threshold: min } };"
+   }
+  },
+  {
+   "name": "Score Rows",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    3080,
+    100
+   ],
+   "parameters": {
+    "jsCode": "// Every scored post goes into the pipeline, so it is never scored twice.\nconst now = $now.setZone('Africa/Cairo').toFormat('yyyy-MM-dd HH:mm');\nreturn $('Read Scores').all().flatMap(i => i.json.scored.map(j => ({ json: {\n  row_id: i.json.student_id + '|' + j.job_id, student_id: i.json.student_id, job_id: j.job_id, title: j.title, company: j.company, location: j.location,\n  url: j.url, source: j.source, posted: j.posted, score: j.score, reasons: j.reasons.join(' | '), missing: j.missing.join(' | '),\n  status: j.score >= i.json.threshold ? 'drafting letter' : 'below ' + i.json.threshold, found_at: now } })));"
+   }
+  },
+  {
+   "name": "Save Scores",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    3300,
+    100
+   ],
+   "parameters": {
+    "operation": "appendOrUpdate",
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_id"
+     ],
+     "schema": [],
+     "attemptToConvertTypes": false,
+     "convertFieldsToString": true
+    },
+    "options": {
+     "cellFormat": "RAW"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   }
+  },
+  {
+   "name": "Matches",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    3520,
+    100
+   ],
+   "parameters": {
+    "jsCode": "// Back to one item per student, only for students with at least one strong match.\nreturn $('Read Scores').all().filter(i => i.json.highs.length).map(i => {\n  const s = i.json;\n  const prompt = [\n    'Write a short, honest cover letter for each internship below, for this student. 140-190 words each, in the language of the post.',\n    'Structure: why this company and role; two concrete things from the CV that match the post (projects, skills, courses); a polite closing asking for an interview.',\n    'Use only facts from the CV. Do not invent experience, grades, dates or tools. No placeholders like [Your Name]: sign with the student\\'s name, ' + s.name.replace(/\\s*\\(test\\)/, '') + '.',\n    'Return ONLY JSON: [{\"job_id\": \"...\", \"letter\": \"...\"}]',\n    '', 'CV:', s.cv, '', 'Internships:', JSON.stringify(s.highs.map(j => ({ job_id: j.job_id, title: j.title, company: j.company, description: j.description.slice(0, 1200) }))),\n  ].join('\\n');\n  return { json: { student_id: s.student_id, name: s.name, email: s.email, highs: s.highs, prompt } };\n});"
+   }
+  },
+  {
+   "name": "AI Letters",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    3740,
+    100
+   ],
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 5000,
+   "parameters": {
+    "method": "POST",
+    "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    "authentication": "predefinedCredentialType",
+    "nodeCredentialType": "googlePalmApi",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.6 } }) }}",
+    "options": {
+     "timeout": 180000
+    }
+   },
+   "credentials": {
+    "googlePalmApi": {
+     "name": "Google Gemini(PaLM) Api account"
+    }
+   }
+  },
+  {
+   "name": "Write Email",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    3960,
+    100
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "const S = Object.fromEntries($('Read Settings').all().map(i => [String(i.json.key || '').trim(), String(i.json.value ?? '').trim()]));\n// Runs once per student: attaches each letter to its post, makes a private review link, and builds the email.\nconst st = $('Matches').item.json;\nlet arr = [];\ntry { arr = JSON.parse(($json.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')); } catch (e) { arr = []; }\nconst by = Object.fromEntries((Array.isArray(arr) ? arr : []).map(a => [a.job_id, String(a.letter || '').trim()]));\nconst base = String(S.review_url || '').replace(/\\/$/, '');\nconst tok = () => Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8);\nconst drafts = st.highs.filter(j => (by[j.job_id] || '').length > 200).map(j => {\n  const t = tok(), row_id = st.student_id + '|' + j.job_id;\n  return { ...j, row_id, token: t, letter: by[j.job_id], link: base + '?id=' + encodeURIComponent(row_id) + '&t=' + t };\n});\nif (!drafts.length) throw new Error('Gemini did not write usable cover letters for ' + st.name + '.');\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst first = st.name.replace(/\\s*\\(test\\)/, '').split(' ')[0];\nconst cards = drafts.map(d => '<div style=\"border:1px solid #E6E0D3;border-radius:14px;padding:16px 18px;margin:0 0 14px;background:#FFFDF8\">'\n  + '<div style=\"font-size:13px;color:#0F3D3E;font-weight:700\">' + d.score + ' / 100 match</div>'\n  + '<div style=\"font-size:18px;font-weight:700;margin:4px 0;color:#1B1B1B\">' + esc(d.title) + '</div>'\n  + '<div style=\"color:#555;font-size:14px\">' + esc(d.company) + ' · ' + esc(d.location) + ' · ' + esc(d.source) + '</div>'\n  + '<ul style=\"margin:10px 0;padding-left:18px;color:#333;font-size:14px\">' + d.reasons.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul>'\n  + (d.missing.length ? '<div style=\"font-size:13px;color:#9A5B00\">To check: ' + esc(d.missing.join(' · ')) + '</div>' : '')\n  + '<a href=\"' + d.link + '\" style=\"display:inline-block;margin-top:12px;background:#0F3D3E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:10px;font-weight:700\">Review my cover letter →</a></div>').join('');\nconst html = '<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:620px;margin:auto;color:#1B1B1B\"><h2 style=\"color:#0F3D3E;margin:0 0 4px\">🎯 Matloob found ' + drafts.length + ' internship' + (drafts.length > 1 ? 's' : '') + ' for you</h2>'\n  + '<p style=\"color:#555\">Hi ' + esc(first) + ', these posts scored ' + S.threshold + '+ against your CV. I drafted a cover letter for each one. <b>Nothing is sent anywhere</b> until you open the link, read it, and approve it.</p>' + cards\n  + '<p style=\"color:#888;font-size:12px\">Matloob · مطلوب, your internship hunter. Scores are AI estimates, always read the post yourself.</p></div>';\nreturn { json: { email: st.email, subject: '🎯 ' + drafts.length + ' internship match' + (drafts.length > 1 ? 'es' : '') + ' for you (' + drafts.map(d => d.score).join(', ') + ')', html, drafts } };"
+   }
+  },
+  {
+   "name": "Email Student",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "position": [
+    4180,
+    100
+   ],
+   "parameters": {
+    "sendTo": "={{ $json.email }}",
+    "subject": "={{ $json.subject }}",
+    "emailType": "html",
+    "message": "={{ $json.html }}",
+    "options": {
+     "appendAttribution": false
+    }
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "name": "Gmail account"
+    }
+   }
+  },
+  {
+   "name": "Letter Rows",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    4400,
+    100
+   ],
+   "parameters": {
+    "jsCode": "return $('Write Email').all().flatMap(i => i.json.drafts.map(d => ({ json: { row_id: d.row_id, letter: d.letter, token: d.token, status: 'waiting for approval' } })));"
+   }
+  },
+  {
+   "name": "Save Letters",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    4620,
+    100
+   ],
+   "parameters": {
+    "operation": "appendOrUpdate",
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 4,
+     "mode": "list",
+     "cachedResultName": "Pipeline"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [
+      "row_id"
+     ],
+     "schema": [],
+     "attemptToConvertTypes": false,
+     "convertFieldsToString": true
+    },
+    "options": {
+     "cellFormat": "RAW"
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   }
+  },
+  {
+   "name": "Error Trigger",
+   "type": "n8n-nodes-base.errorTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    500
+   ],
+   "parameters": {}
+  },
+  {
+   "name": "Error Row",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    220,
+    500
+   ],
+   "parameters": {
+    "jsCode": "const e = $json.execution || {}, wf = $json.workflow || {};\nreturn [{ json: { time: $now.setZone('Africa/Cairo').toFormat('yyyy-MM-dd HH:mm'), workflow: wf.name || '', node: e.lastNodeExecuted || $json.trigger?.node?.name || '',\n  message: String(e.error?.message || $json.trigger?.error?.message || 'Unknown error').slice(0, 500), execution_url: e.url || '' } }];"
+   }
+  },
+  {
+   "name": "Log Error",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    440,
+    500
+   ],
+   "parameters": {
+    "operation": "append",
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 5,
+     "mode": "list",
+     "cachedResultName": "Errors"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [],
+     "schema": [],
+     "attemptToConvertTypes": false,
+     "convertFieldsToString": true
+    },
+    "options": {
+     "cellFormat": "RAW",
+     "useAppend": true
+    }
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   }
+  },
+  {
+   "name": "Alert Settings",
+   "type": "n8n-nodes-base.googleSheets",
+   "typeVersion": 4.7,
+   "position": [
+    660,
+    500
+   ],
+   "parameters": {
+    "documentId": {
+     "__rl": true,
+     "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+     "mode": "id"
+    },
+    "sheetName": {
+     "__rl": true,
+     "value": 1,
+     "mode": "list",
+     "cachedResultName": "Settings"
+    },
+    "options": {}
+   },
+   "credentials": {
+    "googleSheetsOAuth2Api": {
+     "name": "Google Sheets account"
+    }
+   },
+   "executeOnce": true
+  },
+  {
+   "name": "Alert Text",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    880,
+    500
+   ],
+   "parameters": {
+    "jsCode": "const e = $('Error Row').first().json;\nconst S = Object.fromEntries($('Alert Settings').all().map(i => [String(i.json.key || '').trim(), String(i.json.value ?? '').trim()]));\nreturn [{ json: { to: S.teacher_email, subject: '⚠️ Matloob problem: ' + e.node, html: '<p><b>' + e.workflow + '</b> stopped at <b>' + e.node + '</b>.</p><p>' + String(e.message).replace(/</g, '&lt;') + '</p><p style=\"color:#888\">' + e.time + '</p>' } }];"
+   }
+  },
+  {
+   "name": "Email Alert",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "position": [
+    1100,
+    500
+   ],
+   "parameters": {
+    "sendTo": "={{ $json.to }}",
+    "subject": "={{ $json.subject }}",
+    "emailType": "html",
+    "message": "={{ $json.html }}",
+    "options": {
+     "appendAttribution": false
+    }
+   },
+   "credentials": {
+    "gmailOAuth2": {
+     "name": "Gmail account"
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Every 12 Hours": {
+   "main": [
+    [
+     {
+      "node": "Read Settings",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Test Run": {
+   "main": [
+    [
+     {
+      "node": "Read Settings",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Settings": {
+   "main": [
+    [
+     {
+      "node": "Read Sources",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Sources": {
+   "main": [
+    [
+     {
+      "node": "Active Sources",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Active Sources": {
+   "main": [
+    [
+     {
+      "node": "Fetch Source",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Fetch Source": {
+   "main": [
+    [
+     {
+      "node": "Clean Jobs",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Clean Jobs": {
+   "main": [
+    [
+     {
+      "node": "Read Students",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Students": {
+   "main": [
+    [
+     {
+      "node": "Read Pipeline",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Pipeline": {
+   "main": [
+    [
+     {
+      "node": "Plan Students",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Plan Students": {
+   "main": [
+    [
+     {
+      "node": "Download CV",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Download CV": {
+   "main": [
+    [
+     {
+      "node": "Extract CV",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Extract CV": {
+   "main": [
+    [
+     {
+      "node": "Score Prompt",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Score Prompt": {
+   "main": [
+    [
+     {
+      "node": "AI Score",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "AI Score": {
+   "main": [
+    [
+     {
+      "node": "Read Scores",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Read Scores": {
+   "main": [
+    [
+     {
+      "node": "Score Rows",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Score Rows": {
+   "main": [
+    [
+     {
+      "node": "Save Scores",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Save Scores": {
+   "main": [
+    [
+     {
+      "node": "Matches",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Matches": {
+   "main": [
+    [
+     {
+      "node": "AI Letters",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "AI Letters": {
+   "main": [
+    [
+     {
+      "node": "Write Email",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Write Email": {
+   "main": [
+    [
+     {
+      "node": "Email Student",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Email Student": {
+   "main": [
+    [
+     {
+      "node": "Letter Rows",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Letter Rows": {
+   "main": [
+    [
+     {
+      "node": "Save Letters",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Error Trigger": {
+   "main": [
+    [
+     {
+      "node": "Error Row",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Error Row": {
+   "main": [
+    [
+     {
+      "node": "Log Error",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Log Error": {
+   "main": [
+    [
+     {
+      "node": "Alert Settings",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Alert Settings": {
+   "main": [
+    [
+     {
+      "node": "Alert Text",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Alert Text": {
+   "main": [
+    [
+     {
+      "node": "Email Alert",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "Africa/Cairo"
+ },
+ "pinData": {}
+}
